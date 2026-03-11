@@ -175,8 +175,8 @@ struct HMatrixInvV2Kernel {
 };
 
 struct MappingTableKernel {
-    cudaTextureObject_t d_mapping_table{0};
-    void loadMappingTable(cudaTextureObject_t tex) {
+    void* d_mapping_table{0};
+    void loadMappingTable(void* tex) {
         d_mapping_table = tex;
     }
     bool initgetKernelGpuMemory(int num) { return true; }

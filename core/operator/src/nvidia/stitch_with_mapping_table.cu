@@ -1,3 +1,4 @@
+#include "../../../config/include/config.h"
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <iostream>
@@ -35,72 +36,79 @@ __global__ void stitch_kernel_Y_with_mapping_table(
     uint8_t** inputs_y, int* input_linesize_y,
     uint8_t* output_y, int output_linesize_y,
     int cam_num, int single_width, int width, int height,
-    const cudaTextureObject_t mapping_table)
+    const void* mapping_table_ptr)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
     
-    ushort4 entry = tex2D<ushort4>(mapping_table, x, y);
-    uint16_t cam_id = entry.x;
-    uint16_t map_x  = entry.y;
-    uint16_t map_y  = entry.z;
-    if (cam_id >= cam_num) {
+    const MapWeightEntry* mapping_table = (const MapWeightEntry*)mapping_table_ptr;
+    // Map is column major: we fetch as x * height + y
+    MapWeightEntry entry = mapping_table[x * height + y];
+    
+    float val_y = 0.0f;
+    bool has_data = false;
+    
+    if (entry.cam1 < cam_num) {
+        val_y += inputs_y[entry.cam1][entry.y1 * input_linesize_y[entry.cam1] + entry.x1] * entry.w1;
+        has_data = true;
+    }
+    if (entry.cam2 < cam_num) {
+        val_y += inputs_y[entry.cam2][entry.y2 * input_linesize_y[entry.cam2] + entry.x2] * entry.w2;
+        has_data = true;
+    }
+
+    if (!has_data) {
         output_y[y * output_linesize_y + x] = 255;
         return;
     }
 
-    // Y channel
-    uint8_t* input_y = inputs_y[cam_id];
-    int in_pitch_y = input_linesize_y[cam_id];
-    uint8_t val_y = input_y[map_y * in_pitch_y + map_x];
-
-    output_y[y * output_linesize_y + x] = val_y;
-
+    output_y[y * output_linesize_y + x] = (uint8_t)fminf(fmaxf(val_y, 0.0f), 255.0f);
 }
 
 __global__ void stitch_kernel_UV_with_mapping_table(
     uint8_t** inputs_uv, int* input_linesize_uv,
     uint8_t* output_uv, int output_linesize_uv,
-    int cam_num, int single_width, int width, int height, const cudaTextureObject_t mapping_table)
+    int cam_num, int single_width, int width, int height, 
+    const void* mapping_table_ptr)
 {
     int x = (blockIdx.x * blockDim.x + threadIdx.x) * 2;
     int y = (blockIdx.y * blockDim.y + threadIdx.y) * 2;
 
-    if (x >= width || y >= height)
-        return;
+    if (x >= width || y >= height) return;
 
-    ushort4 entry = tex2D<ushort4>(mapping_table, x, y);
-    uint16_t cam_id = entry.x;
-    uint16_t map_x  = entry.y;
-    uint16_t map_y  = entry.z;
+    const MapWeightEntry* mapping_table = (const MapWeightEntry*)mapping_table_ptr;
+    // Base mapped region. NV12 maps a 2x2 macro-pixel block to the same coordinate for UV.
+    MapWeightEntry entry = mapping_table[x * height + y];
 
-    if (cam_id >= cam_num) {
-        int uv_out_x = (x & ~1);
-        int uv_offset = (y / 2) * output_linesize_uv + uv_out_x;
-        output_uv[uv_offset]     = 128;
-        output_uv[uv_offset + 1] = 128;
+    float val_u = 0.0f;
+    float val_v = 0.0f;
+    bool has_data = false;
+
+    if (entry.cam1 < cam_num) {
+        int uv_offset_in = (entry.y1 / 2) * input_linesize_uv[entry.cam1] + (entry.x1 & ~1);
+        val_u += inputs_uv[entry.cam1][uv_offset_in] * entry.w1;
+        val_v += inputs_uv[entry.cam1][uv_offset_in + 1] * entry.w1;
+        has_data = true;
+    }
+
+    if (entry.cam2 < cam_num) {
+        int uv_offset_in = (entry.y2 / 2) * input_linesize_uv[entry.cam2] + (entry.x2 & ~1);
+        val_u += inputs_uv[entry.cam2][uv_offset_in] * entry.w2;
+        val_v += inputs_uv[entry.cam2][uv_offset_in + 1] * entry.w2;
+        has_data = true;
+    }
+
+    int uv_offset_out = (y / 2) * output_linesize_uv + (x & ~1);
+
+    if (!has_data) {
+        output_uv[uv_offset_out]     = 128;
+        output_uv[uv_offset_out + 1] = 128;
         return;
     }
 
-    // UV channel (NV12)
-    uint8_t* input_uv = inputs_uv[cam_id];
-    int in_pitch_uv = input_linesize_uv[cam_id];
-
-    // 对 map_x 对齐到偶数（取偶索引）
-    int map_x_uv = (map_x & ~1);
-    int uv_in_row = map_y / 2;
-    int uv_out_row = y / 2;
-
-    // 计算偏移
-    int uv_offset_in  = uv_in_row * in_pitch_uv + map_x_uv;
-    int uv_offset_out = uv_out_row * output_linesize_uv + (x & ~1);
-
-    uint8_t u = 128, v = 128;
-    u = input_uv[uv_offset_in];
-    v = input_uv[uv_offset_in + 1];
-    output_uv[uv_offset_out]     = u;
-    output_uv[uv_offset_out + 1] = v;
+    output_uv[uv_offset_out]     = (uint8_t)fminf(fmaxf(val_u, 0.0f), 255.0f);
+    output_uv[uv_offset_out + 1] = (uint8_t)fminf(fmaxf(val_v, 0.0f), 255.0f);
 }
 
 extern "C"
@@ -109,7 +117,7 @@ void launch_stitch_kernel_with_mapping_table(
     int* input_linesize_y, int* input_linesize_uv,
     uint8_t* output_y, uint8_t* output_uv,
     int output_linesize_y, int output_linesize_uv,
-    int cam_num, int single_width, int width, int height, const cudaTextureObject_t mapping_table,
+    int cam_num, int single_width, int width, int height, const void* mapping_table_ptr,
     cudaStream_t stream1, cudaStream_t stream2) {
     
     int max_threads_per_block;
@@ -127,10 +135,10 @@ void launch_stitch_kernel_with_mapping_table(
     stitch_kernel_Y_with_mapping_table<<<gridY, block, 0, stream1>>>(
         inputs_y, input_linesize_y,
         output_y, output_linesize_y,
-        cam_num, single_width, width, height, mapping_table);
+        cam_num, single_width, width, height, mapping_table_ptr);
 
     stitch_kernel_UV_with_mapping_table<<<gridUV, block, 0, stream2>>>(
         inputs_uv, input_linesize_uv,
         output_uv, output_linesize_uv,
-        cam_num, single_width, width, height, mapping_table);
+        cam_num, single_width, width, height, mapping_table_ptr);
 }

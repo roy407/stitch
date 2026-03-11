@@ -66,7 +66,7 @@ void config::loadStitchConfig(const json& j, StitchConfig& stitch, uint64_t defa
         auto m = j["stitch_impl"]["mapping_table"];
         stitch.stitch_impl.mapping_table.file_path = m.value("file_path", "");
         stitch.stitch_impl.mapping_table.output_width = m.value("output_width", -1);
-        loadMappingTable(stitch.stitch_impl.mapping_table.d_mapping_table,
+        loadMappingTable(stitch.stitch_impl.mapping_table.d_mapping_table_ptr,
             stitch.stitch_impl.mapping_table.file_path, stitch.stitch_impl.mapping_table.output_width, default_height);
     }
 
@@ -128,7 +128,7 @@ void config::loadPipelineConfig(const json& j, PipelineConfig& pipe) {
     }
 }
 
-bool config::loadMappingTable(cudaTextureObject_t& tex,
+bool config::loadMappingTable(void*& tex_ptr,
                               const std::string filename,
                               uint64_t width,
                               uint64_t height)
@@ -143,49 +143,22 @@ bool config::loadMappingTable(cudaTextureObject_t& tex,
     size_t file_bytes = infile.tellg();
     infile.seekg(0, std::ios::beg);
 
-    size_t count = file_bytes / sizeof(uint16_t);
-    std::vector<uint16_t> raw(count);
-    infile.read((char*)raw.data(), file_bytes);
-
     size_t total = width * height;
-
-    std::vector<MapEntry> buf(total);
-    size_t idx = 0;
-    for (uint64_t x = 0; x < width; x++) {
-        for (uint64_t y = 0; y < height; y++) {
-            size_t dst = y * width + x;
-
-            buf[dst].cam_id = raw[idx++];
-            buf[dst].map_x  = raw[idx++];
-            buf[dst].map_y  = raw[idx++];
-            buf[dst].pad    = 0;
-        }
+    size_t expected_bytes = total * sizeof(MapWeightEntry);
+    
+    if (file_bytes < expected_bytes) {
+        LOG_ERROR("Mapping table size mismatch! expected {} bytes, got {} bytes", expected_bytes, file_bytes);
     }
 
-    // 分配独立 cudaArray
-    cudaChannelFormatDesc desc = cudaCreateChannelDesc<ushort4>();
-    cudaArray_t cuArray;
-    CHECK_CUDA(cudaMallocArray(&cuArray, &desc, width, height));
+    std::vector<MapWeightEntry> buf(total);
+    infile.read((char*)buf.data(), std::min(file_bytes, expected_bytes));
+    
+    MapWeightEntry* d_table = nullptr;
+    CHECK_CUDA(cudaMalloc(&d_table, expected_bytes));
+    CHECK_CUDA(cudaMemcpy(d_table, buf.data(), expected_bytes, cudaMemcpyHostToDevice));
 
-    CHECK_CUDA(cudaMemcpy2DToArray(
-        cuArray, 0, 0, buf.data(),
-        width * sizeof(MapEntry),
-        width * sizeof(MapEntry),
-        height,
-        cudaMemcpyHostToDevice));
+    tex_ptr = (void*)d_table;
 
-    cudaResourceDesc resDesc = {};
-    resDesc.resType = cudaResourceTypeArray;
-    resDesc.res.array.array = cuArray;
-
-    cudaTextureDesc texDesc = {};
-    texDesc.filterMode = cudaFilterModePoint;
-    texDesc.readMode = cudaReadModeElementType;
-    texDesc.addressMode[0] = cudaAddressModeClamp;
-    texDesc.addressMode[1] = cudaAddressModeClamp;
-    texDesc.normalizedCoords = 0;
-
-    CHECK_CUDA(cudaCreateTextureObject(&tex, &resDesc, &texDesc, nullptr));
 
     return true;
 }

@@ -1,7 +1,7 @@
 #include "StitchConsumer.h"
 #include "StitchImpl.h"
 
-StitchConsumer::StitchConsumer(StitchOps* ops, int single_width, int height, int output_width) {
+StitchConsumer::StitchConsumer(StitchOps* ops, int single_width, int height, int output_width, std::string shm_name) {
     m_name += "stitch";
     this->ops = ops;
     this->single_width = single_width;
@@ -11,6 +11,16 @@ StitchConsumer::StitchConsumer(StitchOps* ops, int single_width, int height, int
     m_status.height = height;
     m_channel2show = new FrameChannel();
     m_channel2rtsp = new FrameChannel();
+
+    if (!shm_name.empty()) {
+        m_shm_sender = new ShmSender(shm_name);
+        if (!m_shm_sender->init()) {
+            LOG_ERROR("Failed to init Shared Memory Sender!");
+            // 初始化失败时，应该清理并设置为空，避免非法访问
+            // 但init失败时m_shm_sender对象仍有效，只是sendFrame会检查m_shm_fd
+            // 建议：如果不需要抛出异常，这里只打日志即可
+        }
+    }
 }
 
 void StitchConsumer::setChannels(std::vector<FrameChannel*> channels) {
@@ -28,6 +38,7 @@ FrameChannel* StitchConsumer::getChannel2Rtsp() {
 StitchConsumer::~StitchConsumer() {
     if(m_channel2show) delete m_channel2show;
     if(m_channel2rtsp) delete m_channel2rtsp;
+    if(m_shm_sender) delete m_shm_sender;
 }
 
 void StitchConsumer::start() {
@@ -85,6 +96,9 @@ void StitchConsumer::run() {
         out_image.m_costTimes.when_get_stitched_frame = get_now_time();
         
         if (out_image.m_data) {
+            if (m_shm_sender) {
+                m_shm_sender->sendFrame(out_image.m_data);
+            }
             if (m_channel2show) {
                 Frame refFrame = out_image;
                 refFrame.m_data = av_frame_alloc();

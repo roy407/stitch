@@ -24,7 +24,7 @@ struct CameraConfig {
 
 struct MappingTableConfig {
     std::string file_path;
-    cudaTextureObject_t d_mapping_table;
+    void* d_mapping_table_ptr;
     int output_width = 0;
 };
 
@@ -71,12 +71,18 @@ struct Config {
     std::vector<PipelineConfig> pipelines;
 };
 
-struct MapEntry {
-    uint16_t cam_id;
-    uint16_t map_x;
-    uint16_t map_y;
-    uint16_t pad;  // 对齐为 8 字节
+#pragma pack(push, 1)
+struct MapWeightEntry {
+    uint16_t cam1;
+    uint16_t x1;
+    uint16_t y1;
+    float    w1;
+    uint16_t cam2;
+    uint16_t x2;
+    uint16_t y2;
+    float    w2;
 };
+#pragma pack(pop)
 
 // 配置管理类
 class config {
@@ -89,7 +95,7 @@ private:
     void loadCamerasInfo(std::string file_path, PipelineConfig& pipe);
     void loadStitchConfig(const json& j, StitchConfig& stitch, uint64_t default_width, uint64_t default_height);
     void loadPipelineConfig(const json& j, PipelineConfig& pipe);
-    bool loadMappingTable(cudaTextureObject_t& tex,
+    bool loadMappingTable(void*& tex_ptr,
                             const std::string filename,
                             uint64_t width,
                             uint64_t height);

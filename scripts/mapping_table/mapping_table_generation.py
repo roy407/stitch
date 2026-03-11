@@ -12,14 +12,14 @@ import numpy as np
 # ------------------------- 基础常量 ------------------------- #
 IMG_FILES: Sequence[str] = [
     #example:
-    "cam0.png",
-    "cam1.png",
-    "cam2.png",
-    "cam3.png",
-    "cam4.png",
-    "cam5.png",
-    "cam6.png",
-    "cam7.png",
+    "/home/ling/stitch2/1.jpg",
+    "/home/ling/stitch2/2.jpg",
+    "/home/ling/stitch2/3.jpg",
+    "/home/ling/stitch2/4.jpg",
+    "/home/ling/stitch2/5.jpg",
+    "/home/ling/stitch2/6.jpg",
+    "/home/ling/stitch2/7.jpg",
+    "/home/ling/stitch2/8.jpg"
 ]
 
 FOCAL_LENGTH = 2926.82
