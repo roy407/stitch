@@ -16,6 +16,7 @@ add_library(camera_manager STATIC
   src/DecoderConsumer.cpp
   src/EncoderConsumer.cpp
   src/CallbackConsumer.cpp
+  src/AIConsumer.cpp
   src/Pipeline.cpp
 )
 
@@ -26,6 +27,7 @@ target_include_directories(camera_manager PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../core/operator/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../core/operator/include/nvidia
     ${CMAKE_CURRENT_SOURCE_DIR}/../core/config/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../components/shm/include
     ${FFMPEG_INCLUDE_DIRS}
     ${TOP_DIR}/inc
 )
@@ -42,4 +44,5 @@ target_link_libraries(camera_manager PRIVATE
   cuda 
   operator_nvidia
   utils
+  stitch_ipc
 )

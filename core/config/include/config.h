@@ -54,6 +54,11 @@ struct PipelineConfig {
     std::vector<CameraConfig> cameras;
     StitchConfig stitch;
     bool openTimingWatcher = false;
+    
+    // 【新增】GPU IPC 导出配置
+    bool enable_ipc_export = false;   // 是否启用 IPC 导出
+    uint32_t ipc_gpu_id = 0;          // GPU 设备 ID
+    uint32_t ipc_ring_size = 4;       // Ring buffer 槽位数
 };
 
 struct GlobalConfig {

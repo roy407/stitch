@@ -29,6 +29,12 @@ set(SHM_HEADERS
 # 创建库
 add_library(stitch_ipc SHARED ${SHM_SOURCES} ${SHM_HEADERS})
 
+# 为 stitch_ipc 库明确导出符号（覆盖全局的 hidden 设置）
+set_target_properties(stitch_ipc PROPERTIES
+    CXX_VISIBILITY_PRESET default
+    VISIBILITY_INLINES_HIDDEN OFF
+)
+
 target_include_directories(stitch_ipc
     PUBLIC
         ${SHM_INCLUDE_DIR}

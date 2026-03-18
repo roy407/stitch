@@ -1,0 +1,27 @@
+# 共享内存测试程序
+
+# 生产者测试
+add_executable(test_shm_producer test_shm_producer.cpp)
+target_include_directories(test_shm_producer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    components/shm/include
+)
+target_link_libraries(test_shm_producer PRIVATE
+    stitch_ipc
+    ${CUDA_LIBRARIES}
+    pthread
+)
+target_compile_options(test_shm_producer PRIVATE -Wall -Wextra -O2)
+
+# 消费者测试
+add_executable(test_shm_consumer test_shm_consumer.cpp)
+target_include_directories(test_shm_consumer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    components/shm/include
+)
+target_link_libraries(test_shm_consumer PRIVATE
+    stitch_ipc
+    ${CUDA_LIBRARIES}
+    pthread
+)
+target_compile_options(test_shm_consumer PRIVATE -Wall -Wextra -O2)

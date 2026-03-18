@@ -126,6 +126,16 @@ void config::loadPipelineConfig(const json& j, PipelineConfig& pipe) {
             pipe.stitch.stitch_mode = "raw";
         }
     }
+    
+    // 【新增】加载 GPU IPC 导出配置
+    pipe.enable_ipc_export = j.value("enable_ipc_export", false);
+    pipe.ipc_gpu_id = j.value("ipc_gpu_id", 0);
+    pipe.ipc_ring_size = j.value("ipc_ring_size", 4);
+    
+    if (pipe.enable_ipc_export) {
+        LOG_INFO("Pipeline {}: IPC export enabled (GPU {}, ring_size {})", 
+                 pipe.pipeline_id, pipe.ipc_gpu_id, pipe.ipc_ring_size);
+    }
 }
 
 bool config::loadMappingTable(cudaTextureObject_t& tex,

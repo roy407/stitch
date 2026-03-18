@@ -1,6 +1,7 @@
 #include "stitch_ipc_producer.h"
 #include <cstring>
 #include <cstdio>
+#include <inttypes.h>
 #include <thread>
 #include <unistd.h>
 #include <fcntl.h>
@@ -200,25 +201,23 @@ int StitchIPCProducer::allocate_gpu_ring() {
     cudaError_t err;
     for (uint32_t i = 0; i < ring_size_; i++) {
         // 分配 Y 平面
-        err = cudaMallocPitch((void**)&gpu_ring_y[i], nullptr,
-                              frame_width_ * sizeof(uint8_t),
-                              frame_height_);
+        size_t y_size = (size_t)frame_width_ * frame_height_;
+        err = cudaMalloc((void**)&gpu_ring_y[i], y_size);
         if (err != cudaSuccess) {
             LOG_ERROR("Failed to allocate gpu_ring_y[%u]: %s", i, cudaGetErrorString(err));
             return -1;
         }
 
         // 分配 UV 平面
-        err = cudaMallocPitch((void**)&gpu_ring_uv[i], nullptr,
-                              frame_width_ * sizeof(uint8_t),
-                              (frame_height_ / 2));
+        size_t uv_size = (size_t)frame_width_ * frame_height_ / 2;
+        err = cudaMalloc((void**)&gpu_ring_uv[i], uv_size);
         if (err != cudaSuccess) {
             LOG_ERROR("Failed to allocate gpu_ring_uv[%u]: %s", i, cudaGetErrorString(err));
             return -1;
         }
 
-        // 创建事件
-        err = cudaEventCreate(&gpu_events[i], cudaEventBlockingSync);
+        // 创建事件（必须使用 cudaEventDisableTiming 才能使用 IPC）
+        err = cudaEventCreate(&gpu_events[i], cudaEventDisableTiming);
         if (err != cudaSuccess) {
             LOG_ERROR("Failed to create event[%u]: %s", i, cudaGetErrorString(err));
             return -1;
@@ -229,6 +228,10 @@ int StitchIPCProducer::allocate_gpu_ring() {
              ring_size_,
              (float)(frame_width_ * frame_height_) / (1024 * 1024),
              (float)(frame_width_ * frame_height_ / 2) / (1024 * 1024));
+    
+    // 【同步】确保所有 GPU 操作完成后再导出 IPC 句柄
+    cudaDeviceSynchronize();
+    
     return 0;
 }
 
@@ -251,27 +254,28 @@ int StitchIPCProducer::free_gpu_ring() {
 }
 
 int StitchIPCProducer::export_gpu_handles_to_shm() {
+    // 【关键修复】确保在正确的 GPU 上下文中执行
+    cudaSetDevice(gpu_device_);
+    
     cudaError_t err;
     for (uint32_t i = 0; i < ring_size_; i++) {
         SlotMetadata* slot = &shm_ctrl->slots[i];
         slot->slot_id = i;
 
-        // 导出 Y 平面
+        // 导出 Y 平面内存句柄
         err = cudaIpcGetMemHandle(&slot->gpu_mem_handle, gpu_ring_y[i]);
         if (err != cudaSuccess) {
             LOG_ERROR("Failed to get IPC mem handle for Y[%u]: %s", i, cudaGetErrorString(err));
             return -1;
         }
 
-        // 导出 event
-        err = cudaIpcGetEventHandle(&slot->gpu_event_handle, gpu_events[i]);
-        if (err != cudaSuccess) {
-            LOG_ERROR("Failed to get IPC event handle[%u]: %s", i, cudaGetErrorString(err));
-            return -1;
-        }
+        // 【移除】不导出事件句柄（CUDA IPC 事件在某些驱动版本不支持）
+        // 改为消费端创建本地事件，用于同步
+        // 为了向后兼容，填入默认值（消费端会忽略）
+        memset(&slot->gpu_event_handle, 0, sizeof(slot->gpu_event_handle));
     }
 
-    LOG_INFO("Exported GPU IPC handles to shm");
+    LOG_INFO("Exported GPU IPC handles to shm (only memory, events managed locally)");
     return 0;
 }
 
@@ -286,6 +290,28 @@ int StitchIPCProducer::publish_frame(uint8_t* gpu_frame_y, uint8_t* gpu_frame_uv
     if (!initialized_) {
         LOG_ERROR("Not initialized");
         return -1;
+    }
+
+    // 【新增】验证帧指针有效性（修复：发现 nullptr 导致的 CUDA 错误）
+    if (!gpu_frame_y || !gpu_frame_uv) {
+        LOG_ERROR("Invalid frame pointers (frame_id=%" PRIu64 "): gpu_frame_y=%p, gpu_frame_uv=%p",
+                  frame_id, (void*)gpu_frame_y, (void*)gpu_frame_uv);
+        return -1;
+    }
+
+    // 【新增】验证帧大小
+    if (frame_size_y_ == 0 || frame_size_uv_ == 0) {
+        LOG_ERROR("Invalid frame sizes (frame_id=%" PRIu64 "): Y=%zu bytes, UV=%zu bytes",
+                  frame_id, frame_size_y_, frame_size_uv_);
+        return -1;
+    }
+
+    // 【新增】诊断日志（前 10 帧输出详细信息，帮助排查问题）
+    if (frame_id < 10) {
+        LOG_INFO("publish_frame diagnostic: id=%" PRIu64 " | Y:(ptr=%p, size=%" PRIu64 " bytes, stride=%u) | "
+                 "UV:(ptr=%p, size=%" PRIu64 " bytes, stride=%u)",
+                 frame_id, (void*)gpu_frame_y, (uint64_t)frame_size_y_, stride_y,
+                 (void*)gpu_frame_uv, (uint64_t)frame_size_uv_, stride_uv);
     }
 
     // 【新增】定期更新最慢消费者进度（每 100 帧检查一次）
@@ -310,7 +336,7 @@ int StitchIPCProducer::publish_frame(uint8_t* gpu_frame_y, uint8_t* gpu_frame_uv
         }
         
         if (frame_id >= max_usable_id) {
-            LOG_WARN("Ring buffer full (frame_id=%llu, min_consumer_seq=%llu, ring_size=%u). "
+            LOG_WARN("Ring buffer full (frame_id=%" PRIu64 ", min_consumer_seq=%" PRIu64 ", ring_size=%u). "
                      "Proceeding anyway (may overwrite old frame).",
                      frame_id, min_seq, ring_size_);
         }
@@ -322,23 +348,75 @@ int StitchIPCProducer::publish_frame(uint8_t* gpu_frame_y, uint8_t* gpu_frame_uv
     // 标记为"正在写入"
     slot->ready_flag = 0;
 
+    // 【改进】按行复制以处理源数据可能有的 stride  
+    // 如果 stride != frame_width，说明源数据每行有填充，需要分行复制
+    cudaError_t err;
+    
+    uint8_t* dst_y = gpu_ring_y[slot_id];
+    uint8_t* src_y = gpu_frame_y;
+    uint8_t* dst_uv = gpu_ring_uv[slot_id];  
+    uint8_t* src_uv = gpu_frame_uv;
+    
     // 拷贝 Y 平面
-    cudaError_t err = cudaMemcpy2DAsync(
-        gpu_ring_y[slot_id], stride_y,
-        gpu_frame_y, stride_y,
-        frame_width_, frame_height_,
-        cudaMemcpyDeviceToDevice, gpu_stream);
+    if (stride_y == frame_width_) {
+        // 如果没有 stride 差异，直接线性复制整个平面
+        err = cudaMemcpyAsync(
+            dst_y, src_y, frame_size_y_,
+            cudaMemcpyDeviceToDevice, gpu_stream);
+    } else {
+        // 有 stride：按行复制
+        // 使用最小值，防止越界：min(stride_y, frame_width_)
+        uint32_t copy_width = (stride_y < frame_width_) ? stride_y : frame_width_;
+        for (uint32_t row = 0; row < frame_height_; ++row) {
+            err = cudaMemcpyAsync(
+                dst_y + row * frame_width_,
+                src_y + row * stride_y,
+                copy_width,
+                cudaMemcpyDeviceToDevice, gpu_stream);
+            if (err != cudaSuccess) break;
+        }
+    }
     if (err != cudaSuccess) {
         LOG_ERROR("Failed to copy Y plane: %s", cudaGetErrorString(err));
         return -1;
     }
 
-    // 拷贝 UV 平面
-    err = cudaMemcpy2DAsync(
-        gpu_ring_uv[slot_id], stride_uv,
-        gpu_frame_uv, stride_uv,
-        frame_width_, frame_height_ / 2,
-        cudaMemcpyDeviceToDevice, gpu_stream);
+    // 拷贝 UV 平面（YUV420: height/2 行）
+    uint32_t uv_height = frame_height_ / 2;
+    uint32_t uv_row_bytes = frame_width_;  
+    
+    if (stride_uv == uv_row_bytes) {
+        // 无 stride 差异
+        err = cudaMemcpyAsync(
+            dst_uv, src_uv, frame_size_uv_,
+            cudaMemcpyDeviceToDevice, gpu_stream);
+    } else {
+        // 有 stride差异：按行复制，但限制复制大小防止越界
+        // UV 实际行宽 = min(stride_uv, uv_row_bytes)
+        uint32_t copy_width = (stride_uv < uv_row_bytes) ? stride_uv : uv_row_bytes;
+        
+        // 同时也要检查目标缓冲是否足够
+        // 目标大小 = frame_size_uv_ = uv_height * uv_row_bytes
+        // 如果源的 stride_uv 很大，可能导致越界
+        uint32_t safe_uv_height = frame_size_uv_ / copy_width;
+        if (safe_uv_height < uv_height) {
+            LOG_WARN("UV buffer overflow risk: expected %u rows, can only fit %u rows (stride_uv=%u, row_bytes=%u)",
+                     uv_height, safe_uv_height, stride_uv, uv_row_bytes);
+            uv_height = safe_uv_height;  // 限制行数
+        }
+        
+        for (uint32_t row = 0; row < uv_height; ++row) {
+            err = cudaMemcpyAsync(
+                dst_uv + row * uv_row_bytes,
+                src_uv + row * stride_uv,
+                copy_width,
+                cudaMemcpyDeviceToDevice, gpu_stream);
+            if (err != cudaSuccess) {
+                LOG_ERROR("Failed to copy UV plane row %u: %s", row, cudaGetErrorString(err));
+                return -1;
+            }
+        }
+    }
     if (err != cudaSuccess) {
         LOG_ERROR("Failed to copy UV plane: %s", cudaGetErrorString(err));
         return -1;

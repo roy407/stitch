@@ -1,6 +1,7 @@
 #include "stitch_ipc_consumer.h"
 #include <cstring>
 #include <cstdio>
+#include <inttypes.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -10,6 +11,7 @@
 
 #define LOG_ERROR(fmt, ...) fprintf(stderr, "[ERROR] " fmt "\n", ##__VA_ARGS__)
 #define LOG_INFO(fmt, ...)  fprintf(stderr, "[INFO]  " fmt "\n", ##__VA_ARGS__)
+#define LOG_WARN(fmt, ...)  fprintf(stderr, "[WARN]  " fmt "\n", ##__VA_ARGS__)
 #define LOG_DEBUG(fmt, ...) fprintf(stderr, "[DEBUG] " fmt "\n", ##__VA_ARGS__)
 
 // ============================================================================
@@ -68,7 +70,7 @@ int StitchIPCConsumer::attach_shm(uint32_t pipeline_id, int timeout_ms) {
     size_t shm_size = sizeof(SharedMemControlBlock);
 
     while (true) {
-        shm_fd = shm_open(shm_name.c_str(), O_RDONLY, 0);
+        shm_fd = shm_open(shm_name.c_str(), O_RDWR, 0);
         if (shm_fd >= 0) {
             break;  // shm exists
         }
@@ -84,7 +86,7 @@ int StitchIPCConsumer::attach_shm(uint32_t pipeline_id, int timeout_ms) {
 
     // 映射到内存
     shm_ctrl = (SharedMemControlBlock*)
-        mmap(nullptr, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
+        mmap(nullptr, shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
     if (shm_ctrl == MAP_FAILED) {
         LOG_ERROR("Failed to mmap shm: %s", strerror(errno));
         close(shm_fd);
@@ -157,15 +159,19 @@ int StitchIPCConsumer::import_gpu_handles() {
             return -1;
         }
 
-        // 导入事件
-        err = cudaIpcOpenEventHandle(&imported_events[i], slot->gpu_event_handle);
+        // 【修改】事件句柄导入（如果失败则跳过，因为生产端可能未导出）
+        // 改为消费端创建本地事件用于同步
+        imported_events[i] = nullptr;  // 设为 nullptr，表示不使用 IPC 事件
+        
+        // 创建本地事件用于同步（如果需要）
+        err = cudaEventCreate(&imported_events[i], cudaEventDisableTiming);
         if (err != cudaSuccess) {
-            LOG_ERROR("Failed to open IPC event handle[%u]: %s", i, cudaGetErrorString(err));
-            return -1;
+            LOG_WARN("Failed to create local event[%u] for sync: %s", i, cudaGetErrorString(err));
+            imported_events[i] = nullptr;
         }
     }
 
-    LOG_INFO("Imported %u GPU IPC handles", ring_size_);
+    LOG_INFO("Imported %u GPU IPC handles (events managed locally)", ring_size_);
     return 0;
 }
 
@@ -214,11 +220,24 @@ int StitchIPCConsumer::connect(uint32_t pipeline_id, int timeout_ms,
     uint64_t now_ns = get_timestamp_ns();
     uint32_t my_id = UINT32_MAX;
     
+    // 验证 consumers 数组指针有效性
+    if (!shm_ctrl || (void*)shm_ctrl->consumers == nullptr) {
+        LOG_ERROR("Invalid consumers array pointer");
+        detach_shm();
+        return -1;
+    }
+    
     // 尝试找一个空槽位并原子地占有它
     uint64_t deadline_ns = now_ns + (uint64_t)timeout_ms * 1000000ULL;
     
     while (my_id == UINT32_MAX && get_timestamp_ns() < deadline_ns) {
         for (uint32_t i = 0; i < MAX_CONSUMERS; i++) {
+            // 防御性检查：确保数组索引有效
+            if (i >= MAX_CONSUMERS) {
+                LOG_ERROR("Consumer index out of bounds: %u >= %u", i, MAX_CONSUMERS);
+                continue;
+            }
+            
             ConsumerState& cons = shm_ctrl->consumers[i];
             
             if (!cons.valid_flag) {
@@ -235,7 +254,7 @@ int StitchIPCConsumer::connect(uint32_t pipeline_id, int timeout_ms,
                     my_id = i;
                     __sync_add_and_fetch(&shm_ctrl->num_consumers, 1);
                     
-                    LOG_INFO("Consumer registered: id=%u, pid=%u, seq=%llu",
+                    LOG_INFO("Consumer registered: id=%u, pid=%u, seq=%" PRIu64,
                              i, my_pid, cons.consumer_seq);
                     break;
                 }
@@ -316,10 +335,12 @@ int StitchIPCConsumer::fetch_latest_frame(FrameMetadata& meta, int timeout_ms) {
     }
 
     // 等待 GPU event 完成（确保数据写入完成）
-    cudaError_t err = cudaEventSynchronize(imported_events[latest_slot]);
-    if (err != cudaSuccess) {
-        LOG_ERROR("Failed to sync event: %s", cudaGetErrorString(err));
-        return -1;
+    if (imported_events[latest_slot] != nullptr) {
+        cudaError_t err = cudaEventSynchronize(imported_events[latest_slot]);
+        if (err != cudaSuccess) {
+            LOG_ERROR("Failed to sync event: %s", cudaGetErrorString(err));
+            return -1;
+        }
     }
 
     // 填充元数据

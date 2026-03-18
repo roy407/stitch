@@ -12,6 +12,9 @@
         {
             "name" : "group0",
             "pipeline_id":0,
+            "enable_ipc_export": true,
+            "ipc_gpu_id": 0,
+            "ipc_ring_size": 4,
             "enable":true,
             "use_sub_input": false,
             "main_stream":"resource/cam10/group0_mainstream.json",
@@ -24,6 +27,9 @@
         {
             "name" : "group1",   
             "pipeline_id":1,
+            "enable_ipc_export": true,
+            "ipc_gpu_id": 0,
+            "ipc_ring_size": 4,
             "enable":true,
             "use_sub_input": true,
             "main_stream":"resource/cam10/group1_mainstream.json",

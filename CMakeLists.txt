@@ -42,7 +42,9 @@ set(TOP_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_subdirectory(core)
 add_subdirectory(components)
+add_subdirectory(components/shm)
 add_subdirectory(camera_manager)
+add_subdirectory(ai_process)
 
 if(ENABLE_KERNEL_TEST)
     target_compile_definitions(camera_manager PRIVATE KERNEL_TEST)
@@ -57,9 +59,11 @@ target_link_directories(stitch_app PRIVATE
 
 target_link_libraries(stitch_app PRIVATE 
     camera_manager
+    stitch_ipc
     Qt5::Widgets
     qt
     spdlog::spdlog
+    ${CUDA_LIBRARIES}
 )
 
 if(BUILD_SHARED_LIB)
@@ -121,3 +125,46 @@ file(COPY ${CMAKE_SOURCE_DIR}/resource
 file(COPY ${CMAKE_SOURCE_DIR}/scripts
      DESTINATION ${CMAKE_BINARY_DIR}
      FILES_MATCHING PATTERN "*")
+
+# ============================================================================
+# 共享内存测试程序
+# ============================================================================
+
+# 生产者测试
+add_executable(test_shm_producer test_shm_producer.cpp)
+target_include_directories(test_shm_producer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    components/shm/include
+)
+target_link_libraries(test_shm_producer PRIVATE
+    stitch_ipc
+    ${CUDA_LIBRARIES}
+    pthread
+)
+target_compile_options(test_shm_producer PRIVATE -Wall -O2)
+
+# 消费者测试
+add_executable(test_shm_consumer test_shm_consumer.cpp)
+target_include_directories(test_shm_consumer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    components/shm/include
+)
+target_link_libraries(test_shm_consumer PRIVATE
+    stitch_ipc
+    ${CUDA_LIBRARIES}
+    pthread
+)
+target_compile_options(test_shm_consumer PRIVATE -Wall -O2)
+
+# 诊断程序
+add_executable(test_shm_diagnose test_shm_diagnose.cpp)
+target_include_directories(test_shm_diagnose PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    components/shm/include
+)
+target_link_libraries(test_shm_diagnose PRIVATE
+    stitch_ipc
+    ${CUDA_LIBRARIES}
+    pthread
+)
+target_compile_options(test_shm_diagnose PRIVATE -Wall -O2 -g)

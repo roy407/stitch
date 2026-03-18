@@ -9,6 +9,7 @@
 #include "MP4PacketProducer.h"
 #include "USBPacketProducer.h"
 #include "EncoderConsumer.h"
+#include "AIConsumer.h"
 
 LogConsumer* Pipeline::m_log = nullptr;
 
@@ -235,6 +236,34 @@ Pipeline::Pipeline(const PipelineConfig &p) {
             callback->setChannel(stitch->getChannel2Show());          
             m_setStitchCallback = std::bind(&CallbackConsumer::setCallback, callback, std::placeholders::_1);
             m_consumerTask.push_back(callback);
+            
+            // 【新增】根据配置创建 AIConsumer - GPU IPC 生产者，向独立 AI 进程导出拼接帧
+            if (p.enable_ipc_export) {
+                LOG_INFO("Pipeline {}: Creating AIConsumer for GPU IPC export", p.pipeline_id);
+                
+                AIConsumer::Config ai_cfg;
+                ai_cfg.pipeline_id = p.pipeline_id;
+                ai_cfg.gpu_id = p.ipc_gpu_id;
+                ai_cfg.ring_size = p.ipc_ring_size;
+                ai_cfg.enable_ipc = true;
+                
+                AIConsumer* ai_consumer = new AIConsumer(ai_cfg);
+                
+                // 初始化 IPC 生产者（使用拼接输出尺寸）
+                uint32_t stitch_width = p.default_width;
+                uint32_t stitch_height = p.default_height;
+                
+                if (ai_consumer->init(stitch_width, stitch_height) < 0) {
+                    LOG_ERROR("Pipeline {}: Failed to init AIConsumer", p.pipeline_id);
+                    delete ai_consumer;
+                } else {
+                    // 订阅拼接消费者的输出
+                    ai_consumer->setChannel(stitch->getChannel2Show());
+                    m_consumerTask.push_back(ai_consumer);
+                    LOG_INFO("Pipeline {}: AIConsumer started (GPU IPC producer running)", p.pipeline_id);
+                }
+            }
+            
             if (p.stitch.rtsp) {
                 LOG_INFO("Pipeline Mode: RTSP Streaming Enabled");
                 int raw_w = p.default_width;
